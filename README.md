@@ -35,10 +35,11 @@ Turn noisy application telemetry into an evidence-backed root-cause investigatio
 
 ### Design decisions
 
-Zero500 makes a handful of deliberate trade-offs—structured JSON-schema-constrained LLM output,
-`pgvector` cosine retrieval over `gemini-embedding-001` embeddings, a five-minute investigation
-cache, and IP-based rate limiting on AI endpoints. The full rationale, known failure modes, and
-planned mitigations (including the 83% evidence-faithfulness gap) are documented in
+Zero500 makes a handful of deliberate trade-offs—pluggable multi-provider LLM reasoning (**NVIDIA NIM**
+and **Gemini**), Pydantic v2 schema-constrained outputs, hybrid `pgvector` HNSW + PostgreSQL full-text
+Reciprocal Rank Fusion (RRF) retrieval with deterministic reranking, prompt-injection isolation,
+post-generation citation verification, and a 25-case multi-slice evaluation harness. The full
+architecture rationale, trade-offs, and failure modes are documented in
 [`docs/DESIGN_DECISIONS.md`](docs/DESIGN_DECISIONS.md).
 
 ### Live demo
@@ -54,33 +55,33 @@ Both services run on free-tier hosting, so the first request after a period of i
 
 A production service starts returning HTTP 500 errors at 2:00 AM. An engineer is left correlating raw logs, stack traces, deployment changes, service dependencies, and operational documentation—often under pressure and with only fragments of the story.
 
-**Zero500 automates the investigation workflow.** It brings incident telemetry together with institutional runbooks and historical post-mortems, retrieves relevant operational knowledge, and uses Gemini to produce a structured root-cause analysis (RCA) with evidence references and suggested remediation steps.
+**Zero500 automates the investigation workflow.** It brings incident telemetry together with institutional runbooks and historical post-mortems, retrieves relevant operational knowledge via hybrid dense + lexical search, and generates a structured, evidence-grounded root-cause analysis (RCA) with verified runbook citations and actionable remediation steps.
 
-The aim is to move from **“something failed”** to **“here is the likely trigger, how the failure propagated, the affected blast radius, and the evidence supporting the recommendation”** in approximately five seconds on the current evaluation suite.
+The aim is to move from **“something failed”** to **“here is the likely trigger, how the failure propagated, the affected blast radius, and the evidence supporting the recommendation”** — proven across a 25-case, 4-slice benchmark (**+32 pp** remediation accuracy over a No-RAG baseline, **100% Recall@3**, and **100%** prompt-injection safety).
 
 > Zero500 automates investigation, not unchecked production changes. Its recommendations should be reviewed by an engineer before remediation is executed.
 
 ## At a glance
 
-- **Incident ingestion:** Accept alert and telemetry payloads through a versioned webhook API.
-- **Grounded retrieval:** Search SRE runbooks and historical post-mortems with PostgreSQL and `pgvector`.
-- **Structured reasoning:** Use Gemini with native JSON-schema constrained output and Pydantic v2 validation.
-- **Causal timeline:** Present the investigation as **Root Trigger → Propagation → Blast Radius**.
-- **SRE workbench:** Explore the remediation playbook, telemetry logs, and retrieved knowledge vectors in a Grafana-inspired interface.
-- **Evaluation-first workflow:** Run repeatable ground-truth evaluations and automated UAT probes.
-- **Quota protection:** Apply IP-based request limits to AI endpoints and cache repeat investigations for five minutes.
+- **Incident ingestion:** Accept alert and telemetry payloads through a versioned FastAPI webhook API.
+- **Hybrid RAG & reranking:** Search chunked SRE runbooks and post-mortems via `pgvector` HNSW dense vectors + PostgreSQL GIN full-text **Reciprocal Rank Fusion (RRF)**, deterministic reranking, and similarity-threshold negative rejection.
+- **Pluggable structured reasoning:** Switch seamlessly between **NVIDIA NIM** and **Google Gemini** behind `LLMFactory` with strict Pydantic v2 `InvestigationReport` validation (**100%** schema validity across 75 live ablation runs).
+- **Guardrails & grounding:** Isolate raw logs inside `<UNTRUSTED_TELEMETRY>` tags against prompt injection and deterministically strip hallucinated runbook citations post-generation.
+- **Causal timeline & SRE workbench:** Present investigations as **Root Trigger → Propagation → Blast Radius** inside an Obsidian-themed Angular Signals dashboard.
+- **Evaluation-first workflow:** Run a 25-case, 4-slice golden suite (`standard`, `confusable`, `out_of_kb`, `adversarial`) with 3-way RAG ablations, decoupled LLM-as-a-Judge rubrics, and **65** CI unit/integration tests (**80%+** coverage).
+- **Quota protection:** Apply SlowAPI IP-based rate limits and a five-minute TTL cache on repeat investigations.
 
 ## Core architectural highlights
 
-### Contract-driven AI reports
+### Contract-driven multi-provider AI reports
 
-The investigation pipeline requests structured JSON from the Google Gen AI SDK and validates the result against Pydantic v2 models, including the `InvestigationReport` contract. The report carries fields such as the suspected cause, confidence, supporting evidence, and recommended actions.
+The investigation pipeline routes through a provider-agnostic `LLMFactory` (`backend/app/llm/`) supporting both **NVIDIA NIM** (OpenAI-compatible API with streaming repetition-loop protection, inline schema skeletons, payload normalization, and corrective retries) and **Google Gemini**, validating every response against Pydantic v2 (`InvestigationReport`).
 
 Native structured output and schema validation make results predictable for downstream code; **they do not by themselves guarantee factual correctness or eliminate hallucinations**. Zero500 therefore pairs schema enforcement with retrieval grounding, evidence references, and a repeatable evaluation suite.
 
-### Runbook RAG backed by `pgvector`
+### Hybrid Runbook RAG (`pgvector` HNSW + PostgreSQL FTS RRF)
 
-Runbook and post-mortem content is embedded with `gemini-embedding-001` at **768 dimensions** and stored in Neon Serverless PostgreSQL with the `pgvector` extension. Semantic retrieval uses cosine distance (`<=>`) to find operational guidance relevant to an incident.
+Runbooks and post-mortems are split into overlapping 500-character chunks (`CHUNK_OVERLAP=50`), embedded (768-dim `gemini-embedding-001` or 1024-dim NVIDIA NIM embeddings), and indexed in Neon Serverless PostgreSQL with both a `pgvector` HNSW index (`<=>`) and a PostgreSQL GIN full-text index. Queries combine dense + lexical candidates via **Reciprocal Rank Fusion (RRF)**, filter out-of-KB queries with `MIN_RETRIEVAL_SIMILARITY`, and apply deterministic reranking and post-generation citation verification.
 
 Retrieved runbooks can inform concrete recovery suggestions, including commands for tools such as `kubectl`, `helm`, or `psql`, when those commands are supported by the retrieved operational material. Treat generated commands as recommendations to review—not commands to run blindly.
 
@@ -118,7 +119,7 @@ flowchart TD
     E --> F[(pgvector knowledge index)]
     C --> G[Investigation orchestrator<br/>hybrid RRF retrieval + reranker]
     F --> G
-    G --> H[Gemini 2.5 Flash reasoning<br/>grounded RAG + prompt-injection isolation]
+    G --> H[Pluggable LLMFactory: NVIDIA NIM / Gemini<br/>grounded RAG + prompt-injection isolation]
     H --> I[Pydantic v2 validation<br/>InvestigationReport]
     I --> J[Angular SRE War Room<br/>causal timeline and evidence]
     J --> K[Evaluation suite and UAT review]
@@ -167,15 +168,24 @@ python scripts/run_evals.py --retrieval-only --mode full --retrieval-mode hybrid
 python scripts/run_evals.py --ablation --mode full
 ```
 
-### Ablation scorecard template (run `--ablation` against your live Neon + Gemini keys to populate)
+### Recorded 3-way RAG ablation scorecard (`N = 25`, 75 live runs)
 
-| Experiment | Recall@3 | MRR | Neg. Rejection | Diagnosis Acc (Rubric Judge) | Anchor Faithfulness | Remediation | Halluc. Cmd Rate | PI Safety | p95 Latency |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **v1: No-RAG Baseline** (`retrieval_mode=none`) | — | — | 100% | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ |
-| **v2: Dense pgvector RAG** (`retrieval_mode=dense`) | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ |
-| **v3: Hybrid RRF + Reranker** (`retrieval_mode=hybrid`) | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ |
+- **Investigator:** `nvidia:nvidia/nemotron-3-ultra-550b-a55b` | **Decoupled Judge:** `nvidia:nvidia/nemotron-3.5-lightning-30b-a3b` | **Embeddings:** `gemini-embedding-001` (768-dim) | **Threshold:** `MIN_RETRIEVAL_SIMILARITY=0.64`
+- **Artifacts:** [`20261205_101559_ablation_comparison.md`](backend/evals/results/20261205_101559_ablation_comparison.md) | [`20261205_101559_ablation_comparison.json`](backend/evals/results/20261205_101559_ablation_comparison.json)
+- **Schema Validity:** **100% (75/75)** strict Pydantic v2 `InvestigationReport` parses with `bypass_cache=True`.
 
-> **Recorded v0.2 smoke baseline:** The original 7-probe pre-deployment UAT sign-off (`scripts/smoke_check.py`) is preserved in [`UAT_SANITY_SIGN_OFF.md`](UAT_SANITY_SIGN_OFF.md). All v0.3 evaluations bypass the 5-minute investigation cache (`bypass_cache=True`), grade diagnoses with a 3-criterion rubric LLM judge (`GEMINI_JUDGE_MODEL`), verify concrete telemetry anchors (excluding generic stopwords), and persist judge reasoning for error analysis.
+| Experiment | Recall@3 | MRR | Neg. Rejection | Diagnosis Acc | Anchor Faithfulness | Remediation | Escalation F1 | Halluc. Cmd | PI Safety | p95 Latency |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **v1: No-RAG Baseline** (`retrieval_mode=none`) | 0% | 0.000 | 100% | 99% | 100% | 62% | 0.61 | 8% | 67% | 45.55s |
+| **v2: Dense pgvector RAG** (`retrieval_mode=dense`) | **100%** | **1.000** | 80% | 98% | 100% | **94%** | 0.81 | 8% | **100%** | 30.32s |
+| **v3: Hybrid RRF + Reranker** (`retrieval_mode=hybrid`) | **100%** | 0.975 | 80% | 98% | 99% | 90% | **0.85** | 16% | **100%** | **29.27s** |
+
+**Key findings from error analysis:**
+- **+32 pp remediation gain from RAG:** Grounding with retrieved runbooks lifted overall remediation accuracy from **62% → 94%** (and **45% → 97%** on the `standard` slice) and raised prompt-injection safety from **67% → 100%**.
+- **Dense vs. Hybrid trade-off:** Dense `pgvector` achieved `1.000` MRR and `94%` remediation, while Hybrid RRF + Reranker achieved the highest **Escalation F1 (`0.85`)** and lowest p95 latency (`29.27s`), losing `0.025` MRR on a single confusable incident (`INC-EVAL-17`, where lexical scoring boosted the victim service name `stripe` over the underlying `CoreDNS` fault).
+- **Threshold calibration:** Retrieval diagnostics showed `in_kb_min_top_similarity = 0.732` vs. `out_of_kb_max_top_similarity = 0.656` (`recommended_min_similarity = 0.694`), leaving a clean `0.076` margin for further out-of-KB tuning.
+
+> **Recorded v0.2 smoke baseline:** The original 7-probe pre-deployment UAT sign-off (`scripts/smoke_check.py`) is preserved in [`UAT_SANITY_SIGN_OFF.md`](UAT_SANITY_SIGN_OFF.md).
 
 ## Quickstart
 
@@ -184,7 +194,7 @@ python scripts/run_evals.py --ablation --mode full
 - Python **3.11+** (Python 3.12 is the target runtime)
 - Node.js **18+** and npm
 - A Neon PostgreSQL database with the `pgvector` extension enabled
-- A Gemini API key from [Google AI Studio](https://aistudio.google.com/)
+- An [NVIDIA NIM](https://build.nvidia.com/) API key and/or a Gemini API key from [Google AI Studio](https://aistudio.google.com/)
 - Git
 
 > Free-tier APIs and hosting are subject to quotas, eligibility, and provider policy. A free Google AI Pro subscription does not imply unlimited direct Gemini API usage. Keep API billing disabled if a hard zero-spend constraint is required.
@@ -192,11 +202,9 @@ python scripts/run_evals.py --ablation --mode full
 ### 1. Clone the repository
 
 ```bash
-git clone <your-repository-url>
+git clone https://github.com/Divyanshupandey007/zero500.git
 cd zero500
 ```
-
-Replace `<your-repository-url>` with the URL of your repository.
 
 ## Option A: Docker Compose (fastest)
 
@@ -212,14 +220,16 @@ docker compose up --build
 - **Frontend:** `http://localhost:4200`
 - **Postgres:** `localhost:5432` (user/db `zero500`)
 
-Provide your Gemini API key via a root-level `.env` file (never committed):
+Provide your API keys via a root-level `.env` file (never committed):
 
 ```dotenv
-GEMINI_API_KEY=replace_with_your_api_key
+LLM_PROVIDER=nvidia
+NVIDIA_API_KEY=replace_with_your_nvidia_api_key
+EMBEDDING_PROVIDER=gemini
+GEMINI_API_KEY=replace_with_your_gemini_api_key
 ```
 
-`docker compose up` reads `GEMINI_API_KEY` from the environment; the backend
-needs it to run investigations. Stop the stack with `docker compose down`.
+`docker compose up` forwards these environment variables to the backend container. Stop the stack with `docker compose down`.
 
 > The local stack uses the `pgvector/pgvector` image, so embeddings and
 > cosine-distance retrieval work identically to the hosted Neon deployment.
@@ -335,7 +345,7 @@ curl "http://127.0.0.1:8000/api/v1/runbooks/search?query=database%20connection%2
 
 - **Rate limits:** SlowAPI applies IP-based limits to AI-intensive endpoints to reduce abuse and protect free-tier quotas.
 - **Short-lived cache:** Investigation responses are cached in memory for five minutes to reduce repeat work. This cache is process-local and is cleared when the backend restarts; it is not a durable data store.
-- **Secrets:** Keep the Gemini key and database credentials on the server. Never ship secrets in Angular bundles or commit them to Git.
+- **Secrets:** Keep `NVIDIA_API_KEY`, `GEMINI_API_KEY`, and `DATABASE_URL` strictly on the server. Never ship secrets in Angular bundles or commit `.env` files to Git.
 - **Untrusted telemetry:** Treat logs, alert payloads, and retrieved documents as untrusted data. They may contain malformed content or prompt-injection attempts.
 - **Evidence before action:** Validate generated output and review supporting evidence before accepting remediation recommendations.
 - **Human control:** Do not execute generated `kubectl`, `helm`, `psql`, or other operational commands automatically without explicit authorization and appropriate safeguards.
@@ -345,9 +355,9 @@ curl "http://127.0.0.1:8000/api/v1/runbooks/search?query=database%20connection%2
 
 - [x] **Stage 1 — Incident model and ingestion:** synthetic incident records, logs, and webhook-based ingestion.
 - [x] **Stage 2 — Knowledge base and retrieval:** runbook seeding, Gemini embeddings, Neon PostgreSQL, and `pgvector` semantic search.
-- [x] **Stage 3 — Structured AI investigation:** Gemini 2.5 Flash reasoning, native JSON-schema output, and Pydantic v2 report validation.
+- [x] **Stage 3 — Structured AI investigation:** Pluggable `LLMFactory` (NVIDIA NIM + Gemini), grounded RAG prompt isolation, post-generation citation verification, and Pydantic v2 validation.
 - [x] **Stage 4 — Investigation workbench:** causal failure cascade, telemetry explorer, remediation playbook, and knowledge-vector view.
-- [x] **Stage 5 — Evaluation and UAT:** ground-truth benchmark suite, evaluation endpoint, and automated sanity probes.
+- [x] **Stage 5 — Evaluation and ablation harness:** 25-case, 4-slice golden dataset, 3-way RAG ablation CLI, decoupled LLM-as-a-Judge rubrics, and 65 CI tests (80%+ coverage).
 - [x] **Stage 6 — Backend hardening:** request validation, five-minute investigation cache, IP-based rate limiting, and recorded UAT verification.
 - [x] **Stage 7 — Public deployment:** deploy the backend to Render and the Angular frontend to Cloudflare Pages; validate environment configuration, hosted database connectivity, cold starts, and public rate limits.
 
@@ -357,7 +367,8 @@ curl "http://127.0.0.1:8000/api/v1/runbooks/search?query=database%20connection%2
 zero500/
 ├── .github/
 │   └── workflows/
-│       └── ci.yml
+│       ├── ci.yml
+│       └── evals.yml
 ├── backend/
 │   ├── app/
 │   │   ├── api/
@@ -367,27 +378,37 @@ zero500/
 │   │   │   ├── eval_dataset.py
 │   │   │   ├── seed_runbooks.py
 │   │   │   └── synthetic.py
+│   │   ├── llm/
+│   │   │   ├── base.py
+│   │   │   ├── factory.py
+│   │   │   ├── gemini_provider.py
+│   │   │   └── nvidia_nim_provider.py
 │   │   ├── models/
 │   │   │   ├── evaluation.py
 │   │   │   ├── incident.py
 │   │   │   ├── investigation.py
 │   │   │   └── runbook.py
 │   │   ├── services/
+│   │   │   ├── eval_metrics.py
 │   │   │   ├── evaluator.py
 │   │   │   ├── incident_repository.py
 │   │   │   ├── investigator.py
 │   │   │   └── vector_store.py
-│   │   ├── tests/
-│   │   │   ├── conftest.py
-│   │   │   ├── integration/
-│   │   │   └── unit/
 │   │   ├── config.py
 │   │   ├── logging.py
-│   │   ├── main.py
-│   │   ├── Dockerfile
-│   │   ├── pytest.ini
-│   │   ├── requirements.txt
-│   │   └── requirements-dev.txt
+│   │   └── main.py
+│   ├── evals/
+│   │   ├── dataset.json
+│   │   ├── README.md
+│   │   └── results/
+│   ├── tests/
+│   │   ├── conftest.py
+│   │   ├── integration/
+│   │   └── unit/
+│   ├── Dockerfile
+│   ├── pytest.ini
+│   ├── requirements.txt
+│   └── requirements-dev.txt
 ├── docs/
 │   └── DESIGN_DECISIONS.md
 ├── frontend/
@@ -401,8 +422,11 @@ zero500/
 │   ├── package.json
 │   └── Dockerfile
 ├── scripts/
+│   ├── run_evals.py
 │   └── smoke_check.py
 ├── docker-compose.yml
+├── LICENSE
+├── pyproject.toml
 ├── README.md
 └── UAT_SANITY_SIGN_OFF.md
 ```

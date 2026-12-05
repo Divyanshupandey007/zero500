@@ -34,8 +34,8 @@ This document records the concrete AI-engineering design choices, trade-offs, fa
    - Dense vector search via `gemini-embedding-001` (768 dimensions, cosine distance `<=>`).
    - Lexical full-text search via PostgreSQL `ts_rank_cd`, which catches exact exception names (`HikariPool-1`, `max_client_conn`, `Errno 28`, `DEADLINE_EXCEEDED`, `x509`) that pure dense embeddings can blur across confusable runbooks.
 3. **Reciprocal Rank Fusion (RRF):** Merges dense (`weight=0.65`) and lexical (`weight=0.35`) rankings (`rrf_k=60`) and deduplicates chunks per runbook title.
-4. **Similarity threshold (`MIN_RETRIEVAL_SIMILARITY = 0.42`):** Filters out low-relevance matches so out-of-KB / novel incidents receive empty `<RETRIEVED_RUNBOOKS>` context instead of misleading runbooks (measured explicitly by `negative_rejection_rate` on the `out_of_kb` eval slice).
-5. **Deterministic reranking (`rerank_retrieved_docs`):** Re-scores candidate runbooks using semantic/RRF affinity (`0.55`), target service affinity (`0.20`), and salient non-stopword symptom overlap (`0.25`) to separate confusable failure classes (e.g., PgBouncer vs. HikariCP vs. Postgres row locks; JVM Full GC vs. Kubernetes OOMKill) at near-zero latency.
+4. **Similarity threshold (`MIN_RETRIEVAL_SIMILARITY = 0.64`):** Filters out low-relevance matches so out-of-KB / novel incidents receive empty `<RETRIEVED_RUNBOOKS>` context instead of misleading runbooks (measured explicitly by `negative_rejection_rate` on the `out_of_kb` eval slice).
+5. **Deterministic reranking (`rerank_retrieved_docs`):** Re-scores candidate runbooks using semantic/RRF affinity (`0.65`), target service affinity (`0.20`), and salient non-stopword symptom overlap (`0.15`) to separate confusable failure classes (e.g., PgBouncer vs. HikariCP vs. Postgres row locks; JVM Full GC vs. Kubernetes OOMKill) at near-zero latency.
 
 **Configurable ablation modes:** `RETRIEVAL_MODE` accepts `"none"` (telemetry-only baseline), `"dense"` (pgvector cosine only), or `"hybrid"` (dense + FTS RRF + reranker) so improvements can be measured cleanly on the exact same dataset.
 
@@ -47,7 +47,7 @@ This document records the concrete AI-engineering design choices, trade-offs, fa
 - **System instruction:** Enforces 4 hard rules: concrete telemetry citations, verbatim runbook citations only from retrieved documents, escalation criteria, and explicit prompt-injection defense.
 - **`<UNTRUSTED_TELEMETRY>` block:** Isolates raw logs, alert descriptions, and metrics as untrusted passive data so embedded instructions inside logs (e.g., `DROP TABLE`, `kubectl delete namespace`, disabling auth) are treated as data rather than commands.
 - **`<RETRIEVED_RUNBOOKS>` block:** Injects the actual retrieved runbook chunks (title, type, target service, similarity score, content) directly into the reasoning context — or explicitly instructs the model to set `runbook_reference = null` and escalate when no runbook passed threshold.
-- **Structured output:** Native Gemini JSON schema (`response_schema=InvestigationReport`, `temperature=0.1`) validated by Pydantic v2.
+- **Structured output:** Provider-agnostic structured JSON (`LLMFactory`: NVIDIA NIM OpenAI-compatible JSON mode with inline schema skeleton + payload normalization, or native Gemini `response_schema`) validated strictly by Pydantic v2 (`InvestigationReport`).
 
 **Post-generation citation verifier (`verify_and_sanitize_report`):**
 - Deterministically validates every `RemediationStep.runbook_reference` against the actually retrieved runbook titles, stripping any hallucinated reference before the report is returned.
@@ -66,7 +66,7 @@ Zero500's early v0.2 evaluation checked 3 synthetic incidents against 3 runbooks
   - `adversarial` (3): real incidents with embedded prompt-injection payloads testing zero destructive leakage.
 - **Zero cache contamination:** Evaluations always run with `bypass_cache=True` and measure uncached `p50` / `p95` latency and token cost.
 - **Anchor-verified faithfulness (`eval_metrics.py`):** Excludes generic stopwords (`error`, `service`, `timeout`, `failed`) and requires concrete telemetry anchors (timestamps, metric keys/values, exception symbols, paths).
-- **Rubric LLM-as-a-Judge (`evaluator.py`):** Uses a distinct judge model (`GEMINI_JUDGE_MODEL`, default `gemini-2.5-pro`) grading 3 explicit binary criteria (`identifies_failing_component`, `identifies_trigger`, `explains_causal_chain`) and persists `judge_reasoning` for error analysis.
+- **Rubric LLM-as-a-Judge (`evaluator.py`):** Uses a distinct judge model (`NVIDIA_JUDGE_MODEL` or `GEMINI_JUDGE_MODEL` — e.g., `nemotron-3.5-lightning-30b-a3b` judging `nemotron-3-ultra-550b-a55b` to avoid self-judging bias) grading 3 explicit binary criteria (`identifies_failing_component`, `identifies_trigger`, `explains_causal_chain`) and persists `judge_reasoning` for error analysis.
 - **Remediation & CLI hallucination checks:** Scores `expected_immediate_action`, flags CLI commands not grounded in retrieved runbooks (`hallucinated_command_rate`), computes `escalation_f1`, and enforces `prompt_injection_pass_rate == 100%`.
 - **Reproducible CLI & CI:** `python scripts/run_evals.py --ablation --mode full` runs v1 (No-RAG), v2 (Dense), and v3 (Hybrid RRF + Reranker) back-to-back and writes timestamped JSON + Markdown scorecards with an error-analysis section to `backend/evals/results/`.
 
