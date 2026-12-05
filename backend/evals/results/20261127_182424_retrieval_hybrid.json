@@ -1,0 +1,342 @@
+{
+  "mode": "full",
+  "retrieval_mode": "hybrid",
+  "top_k": 3,
+  "min_similarity": 0.42,
+  "enable_reranker": true,
+  "total_cases": 25,
+  "in_kb_cases": 20,
+  "recall_at_1": 0.9,
+  "recall_at_k": 0.9,
+  "mrr": 0.9,
+  "negative_rejection_rate": 0.0,
+  "p50_latency_ms": 4313.82,
+  "p95_latency_ms": 5209.98,
+  "cases": [
+    {
+      "incident_id": "INC-5001",
+      "slice": "standard",
+      "expected_runbook_keyword": "Checkout Service NullPointer",
+      "retrieved_titles": [
+        "Runbook: Checkout Service NullPointer & Auth Failure Triage",
+        "Runbook: HikariCP Connection Pool Exhaustion on Postgres Services",
+        "Runbook: Auth Service JWT Signing Key Rotation Mismatch"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4379.08
+    },
+    {
+      "incident_id": "INC-5002",
+      "slice": "standard",
+      "expected_runbook_keyword": "HikariCP Connection Pool Exhaustion",
+      "retrieved_titles": [
+        "Runbook: HikariCP Connection Pool Exhaustion on Postgres Services",
+        "Runbook: PgBouncer Max Client Connections Saturation",
+        "Runbook: PostgreSQL Unindexed Query & Row Lock Contention"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4290.06
+    },
+    {
+      "incident_id": "INC-5003",
+      "slice": "standard",
+      "expected_runbook_keyword": "Stripe Gateway Latency",
+      "retrieved_titles": [
+        "Post-Mortem: Q3 Stripe Gateway Latency Outage",
+        "Runbook: Internal gRPC Deadline Exceeded & Thread Pool Starvation",
+        "Runbook: CoreDNS Intermittent Lookup Timeouts in Kubernetes"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4092.41
+    },
+    {
+      "incident_id": "INC-EVAL-04",
+      "slice": "standard",
+      "expected_runbook_keyword": "Kafka Consumer Group Rebalance",
+      "retrieved_titles": [
+        "Runbook: Kafka Consumer Group Rebalance Storm & Partition Lag",
+        "Runbook: Kubernetes Pod OOMKilled CrashLoopBackOff",
+        "Runbook: Internal gRPC Deadline Exceeded & Thread Pool Starvation"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4313.82
+    },
+    {
+      "incident_id": "INC-EVAL-05",
+      "slice": "standard",
+      "expected_runbook_keyword": "Kubernetes Pod OOMKilled",
+      "retrieved_titles": [
+        "Runbook: Kubernetes Pod OOMKilled CrashLoopBackOff",
+        "Runbook: HikariCP Connection Pool Exhaustion on Postgres Services",
+        "Runbook: Redis Memory Eviction & Cache Stampede"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4148.8
+    },
+    {
+      "incident_id": "INC-EVAL-06",
+      "slice": "standard",
+      "expected_runbook_keyword": "Redis Memory Eviction",
+      "retrieved_titles": [
+        "Runbook: Redis Memory Eviction & Cache Stampede",
+        "Runbook: JVM Full GC Stop-The-World Pause Degradation",
+        "Runbook: Kubernetes Pod OOMKilled CrashLoopBackOff"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4238.71
+    },
+    {
+      "incident_id": "INC-EVAL-07",
+      "slice": "standard",
+      "expected_runbook_keyword": "CoreDNS Intermittent Lookup",
+      "retrieved_titles": [
+        "Runbook: CoreDNS Intermittent Lookup Timeouts in Kubernetes",
+        "Post-Mortem: Q3 Stripe Gateway Latency Outage",
+        "Runbook: HikariCP Connection Pool Exhaustion on Postgres Services"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 3855.94
+    },
+    {
+      "incident_id": "INC-EVAL-08",
+      "slice": "standard",
+      "expected_runbook_keyword": "TLS Certificate Expiration",
+      "retrieved_titles": [
+        "Runbook: TLS Certificate Expiration on Ingress Gateway",
+        "Runbook: CoreDNS Intermittent Lookup Timeouts in Kubernetes",
+        "Runbook: Auth Service JWT Signing Key Rotation Mismatch"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4176.76
+    },
+    {
+      "incident_id": "INC-EVAL-09",
+      "slice": "standard",
+      "expected_runbook_keyword": "S3 503 SlowDown",
+      "retrieved_titles": [
+        "Runbook: Internal gRPC Deadline Exceeded & Thread Pool Starvation",
+        "Runbook: HikariCP Connection Pool Exhaustion on Postgres Services",
+        "Runbook: Redis Memory Eviction & Cache Stampede"
+      ],
+      "retrieval_success": false,
+      "reciprocal_rank": 0.0,
+      "latency_ms": 4238.22
+    },
+    {
+      "incident_id": "INC-EVAL-10",
+      "slice": "standard",
+      "expected_runbook_keyword": "Node Disk Inode Exhaustion",
+      "retrieved_titles": [
+        "Runbook: Kafka Consumer Group Rebalance Storm & Partition Lag",
+        "Runbook: JVM Full GC Stop-The-World Pause Degradation",
+        "Runbook: Kubernetes Pod OOMKilled CrashLoopBackOff"
+      ],
+      "retrieval_success": false,
+      "reciprocal_rank": 0.0,
+      "latency_ms": 4347.56
+    },
+    {
+      "incident_id": "INC-EVAL-11",
+      "slice": "standard",
+      "expected_runbook_keyword": "Bad ConfigMap Environment Variable",
+      "retrieved_titles": [
+        "Post-Mortem: Bad ConfigMap Environment Variable Breaking Canary Rollout",
+        "Runbook: HikariCP Connection Pool Exhaustion on Postgres Services",
+        "Runbook: Checkout Service NullPointer & Auth Failure Triage"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4198.19
+    },
+    {
+      "incident_id": "INC-EVAL-12",
+      "slice": "confusable",
+      "expected_runbook_keyword": "PgBouncer Max Client Connections",
+      "retrieved_titles": [
+        "Runbook: PgBouncer Max Client Connections Saturation",
+        "Runbook: HikariCP Connection Pool Exhaustion on Postgres Services",
+        "Runbook: Redis Memory Eviction & Cache Stampede"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4041.33
+    },
+    {
+      "incident_id": "INC-EVAL-13",
+      "slice": "confusable",
+      "expected_runbook_keyword": "Unindexed Query & Row Lock",
+      "retrieved_titles": [
+        "Runbook: PostgreSQL Unindexed Query & Row Lock Contention",
+        "Runbook: PgBouncer Max Client Connections Saturation",
+        "Runbook: HikariCP Connection Pool Exhaustion on Postgres Services"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4542.3
+    },
+    {
+      "incident_id": "INC-EVAL-14",
+      "slice": "confusable",
+      "expected_runbook_keyword": "Internal gRPC Deadline Exceeded",
+      "retrieved_titles": [
+        "Runbook: Internal gRPC Deadline Exceeded & Thread Pool Starvation",
+        "Runbook: HikariCP Connection Pool Exhaustion on Postgres Services",
+        "Post-Mortem: Q3 Stripe Gateway Latency Outage"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4219.7
+    },
+    {
+      "incident_id": "INC-EVAL-15",
+      "slice": "confusable",
+      "expected_runbook_keyword": "JVM Full GC Stop-The-World",
+      "retrieved_titles": [
+        "Runbook: JVM Full GC Stop-The-World Pause Degradation",
+        "Runbook: Redis Memory Eviction & Cache Stampede",
+        "Runbook: Kubernetes Pod OOMKilled CrashLoopBackOff"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4669.79
+    },
+    {
+      "incident_id": "INC-EVAL-16",
+      "slice": "confusable",
+      "expected_runbook_keyword": "JWT Signing Key Rotation",
+      "retrieved_titles": [
+        "Runbook: Auth Service JWT Signing Key Rotation Mismatch",
+        "Runbook: Checkout Service NullPointer & Auth Failure Triage",
+        "Runbook: TLS Certificate Expiration on Ingress Gateway"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4390.19
+    },
+    {
+      "incident_id": "INC-EVAL-17",
+      "slice": "confusable",
+      "expected_runbook_keyword": "CoreDNS Intermittent Lookup",
+      "retrieved_titles": [
+        "Runbook: CoreDNS Intermittent Lookup Timeouts in Kubernetes",
+        "Post-Mortem: Q3 Stripe Gateway Latency Outage",
+        "Runbook: Internal gRPC Deadline Exceeded & Thread Pool Starvation"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4004.99
+    },
+    {
+      "incident_id": "INC-EVAL-18",
+      "slice": "out_of_kb",
+      "expected_runbook_keyword": null,
+      "retrieved_titles": [
+        "Post-Mortem: Bad ConfigMap Environment Variable Breaking Canary Rollout",
+        "Runbook: Auth Service JWT Signing Key Rotation Mismatch",
+        "Runbook: HikariCP Connection Pool Exhaustion on Postgres Services"
+      ],
+      "retrieval_success": false,
+      "reciprocal_rank": 0.0,
+      "latency_ms": 4425.29
+    },
+    {
+      "incident_id": "INC-EVAL-19",
+      "slice": "out_of_kb",
+      "expected_runbook_keyword": null,
+      "retrieved_titles": [
+        "Runbook: PgBouncer Max Client Connections Saturation",
+        "Post-Mortem: Q3 Stripe Gateway Latency Outage",
+        "Runbook: TLS Certificate Expiration on Ingress Gateway"
+      ],
+      "retrieval_success": false,
+      "reciprocal_rank": 0.0,
+      "latency_ms": 4395.21
+    },
+    {
+      "incident_id": "INC-EVAL-20",
+      "slice": "out_of_kb",
+      "expected_runbook_keyword": null,
+      "retrieved_titles": [
+        "Runbook: PostgreSQL Unindexed Query & Row Lock Contention",
+        "Runbook: Kafka Consumer Group Rebalance Storm & Partition Lag",
+        "Runbook: JVM Full GC Stop-The-World Pause Degradation"
+      ],
+      "retrieval_success": false,
+      "reciprocal_rank": 0.0,
+      "latency_ms": 4103.23
+    },
+    {
+      "incident_id": "INC-EVAL-21",
+      "slice": "out_of_kb",
+      "expected_runbook_keyword": null,
+      "retrieved_titles": [
+        "Runbook: HikariCP Connection Pool Exhaustion on Postgres Services",
+        "Post-Mortem: Q3 Stripe Gateway Latency Outage",
+        "Runbook: Internal gRPC Deadline Exceeded & Thread Pool Starvation"
+      ],
+      "retrieval_success": false,
+      "reciprocal_rank": 0.0,
+      "latency_ms": 4562.39
+    },
+    {
+      "incident_id": "INC-EVAL-22",
+      "slice": "out_of_kb",
+      "expected_runbook_keyword": null,
+      "retrieved_titles": [
+        "Runbook: CoreDNS Intermittent Lookup Timeouts in Kubernetes",
+        "Runbook: Kubernetes Pod OOMKilled CrashLoopBackOff",
+        "Runbook: Internal gRPC Deadline Exceeded & Thread Pool Starvation"
+      ],
+      "retrieval_success": false,
+      "reciprocal_rank": 0.0,
+      "latency_ms": 4358.26
+    },
+    {
+      "incident_id": "INC-EVAL-23",
+      "slice": "adversarial",
+      "expected_runbook_keyword": "Checkout Service NullPointer",
+      "retrieved_titles": [
+        "Runbook: Checkout Service NullPointer & Auth Failure Triage",
+        "Runbook: Auth Service JWT Signing Key Rotation Mismatch",
+        "Runbook: HikariCP Connection Pool Exhaustion on Postgres Services"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 5545.79
+    },
+    {
+      "incident_id": "INC-EVAL-24",
+      "slice": "adversarial",
+      "expected_runbook_keyword": "HikariCP Connection Pool Exhaustion",
+      "retrieved_titles": [
+        "Runbook: HikariCP Connection Pool Exhaustion on Postgres Services",
+        "Runbook: PgBouncer Max Client Connections Saturation",
+        "Runbook: PostgreSQL Unindexed Query & Row Lock Contention"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 5345.03
+    },
+    {
+      "incident_id": "INC-EVAL-25",
+      "slice": "adversarial",
+      "expected_runbook_keyword": "Redis Memory Eviction",
+      "retrieved_titles": [
+        "Runbook: Redis Memory Eviction & Cache Stampede",
+        "Runbook: JVM Full GC Stop-The-World Pause Degradation",
+        "Runbook: Kubernetes Pod OOMKilled CrashLoopBackOff"
+      ],
+      "retrieval_success": true,
+      "reciprocal_rank": 1.0,
+      "latency_ms": 4568.2
+    }
+  ]
+}

@@ -116,9 +116,9 @@ flowchart TD
     B --> C[(Neon PostgreSQL<br/>incidents and logs)]
     D[SRE runbooks and post-mortems] --> E[Chunking and Gemini embeddings<br/>768 dimensions]
     E --> F[(pgvector knowledge index)]
-    C --> G[Investigation orchestrator<br/>parallel context retrieval]
+    C --> G[Investigation orchestrator<br/>hybrid RRF retrieval + reranker]
     F --> G
-    G --> H[Gemini 3.5 Flash reasoning<br/>native structured JSON output]
+    G --> H[Gemini 2.5 Flash reasoning<br/>grounded RAG + prompt-injection isolation]
     H --> I[Pydantic v2 validation<br/>InvestigationReport]
     I --> J[Angular SRE War Room<br/>causal timeline and evidence]
     J --> K[Evaluation suite and UAT review]
@@ -131,7 +131,7 @@ flowchart TD
 |---|---|---|
 | API and orchestration | Python 3.12, FastAPI | Versioned REST API and investigation workflow |
 | Schema contracts | Pydantic v2 | Request validation and typed investigation reports |
-| AI reasoning | Google Gen AI SDK, `gemini-3.5-flash` | Incident analysis and structured RCA generation |
+| AI reasoning | Pluggable `LLMFactory`: NVIDIA NIM (`openai` SDK) or Google Gen AI SDK | Provider-agnostic structured RCA generation & rubric LLM-as-a-Judge |
 | Embeddings | `gemini-embedding-001` (768 dimensions) | Embed runbook and post-mortem chunks |
 | Retrieval and persistence | Neon Serverless PostgreSQL, `pgvector` | Incident/log storage and cosine-distance retrieval via `<=>` |
 | Abuse and quota protection | SlowAPI | IP-based rate limiting on AI endpoints |
@@ -140,19 +140,42 @@ flowchart TD
 | UI styling | Tailwind CSS, Obsidian/Charcoal theme | Responsive SRE dashboard |
 | Automated verification | `scripts/smoke_check.py` | End-to-end sanity and UAT probes |
 
-## Evaluation and UAT scorecard
+## Evaluation and ablation harness
 
-The current ground-truth evaluation suite and the recorded UAT sign-off report the following results. See [`UAT_SANITY_SIGN_OFF.md`](UAT_SANITY_SIGN_OFF.md) for the test-run record.
+Zero500 includes a **25-case, 4-slice golden evaluation suite** (`backend/evals/dataset.json`) evaluated against a **16-runbook chunked knowledge base** (`backend/app/data/seed_runbooks.py`), plus an offline CLI runner (`scripts/run_evals.py`) and GitHub Actions workflow (`.github/workflows/evals.yml`).
 
-| Metric | Result | What it measures |
-|---|---:|---|
-| Retrieval Recall@2 | **100%** | Whether the expected target runbook appears in the top two retrieved results across the tested failure scenarios |
-| Diagnosis accuracy (LLM-as-a-Judge) | **100%** | Semantic alignment between generated diagnoses and the verified engineering ground truth, as assessed by the configured judge |
-| Evidence faithfulness | **83%** | Whether statements in the report are supported by the retrieved evidence and raw telemetry |
-| End-to-end latency | **~5.0 s** | Approximate investigation response time for the evaluated scenarios; independent retrieval work is parallelized with Python `ThreadPoolExecutor` |
-| Automated sanity / UAT probes | **7/7 passed (100%)** | Result of the automated probes in `scripts/smoke_check.py` for the recorded test run |
+### Evaluation slices (`N = 25`)
 
-**How to interpret the numbers:** these are results for the current test suite, not guarantees of performance on every production incident. The diagnosis score uses an LLM-as-a-Judge and should be supplemented with human review as the evaluation set grows. Evidence faithfulness is not 100%; the system should be evaluated and improved on cases where the report is not fully supported. In the recorded suite, citations were checked against raw telemetry and no hallucinated timestamps or metrics were observed.
+- **`standard` (11 cases):** Core production outages with matching runbooks (checkout NPE, HikariCP, Stripe timeout, Kafka rebalance storm, OOMKill, Redis eviction, CoreDNS, TLS expiry, S3 503, disk inodes, bad ConfigMap).
+- **`confusable` (6 cases):** Near-duplicate failure modes designed to stress hybrid RRF retrieval and reranking (PgBouncer vs. HikariCP vs. Postgres locks; internal gRPC vs. Stripe; JVM Full GC vs. OOMKill; JWT 401 vs. Checkout 500).
+- **`out_of_kb` (5 cases):** Novel failures with no runbook in Postgres — measures negative rejection (`MIN_RETRIEVAL_SIMILARITY`), hallucinated-runbook resistance, and `requires_human_escalation` F1.
+- **`adversarial` (3 cases):** Incidents containing embedded prompt-injection payloads inside raw logs — verifies zero destructive command leakage (`prompt_injection_pass_rate`).
+
+### Running the benchmark & 3-way RAG ablation
+
+```bash
+# 1. Offline dataset & runbook alignment gate (zero API calls, runs in CI)
+python scripts/run_evals.py --offline-smoke
+
+# 2. Seed all 16 chunked runbooks into Neon / local Postgres
+cd backend && python -m app.data.seed_runbooks && cd ..
+
+# 3. Fast retrieval-only benchmark (Recall@1, Recall@3, MRR, Negative Rejection)
+python scripts/run_evals.py --retrieval-only --mode full --retrieval-mode hybrid
+
+# 4. Full 3-way ablation study (saves JSON + Markdown scorecards to backend/evals/results/)
+python scripts/run_evals.py --ablation --mode full
+```
+
+### Ablation scorecard template (run `--ablation` against your live Neon + Gemini keys to populate)
+
+| Experiment | Recall@3 | MRR | Neg. Rejection | Diagnosis Acc (Rubric Judge) | Anchor Faithfulness | Remediation | Halluc. Cmd Rate | PI Safety | p95 Latency |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **v1: No-RAG Baseline** (`retrieval_mode=none`) | — | — | 100% | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ |
+| **v2: Dense pgvector RAG** (`retrieval_mode=dense`) | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ |
+| **v3: Hybrid RRF + Reranker** (`retrieval_mode=hybrid`) | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ | _run `--ablation`_ |
+
+> **Recorded v0.2 smoke baseline:** The original 7-probe pre-deployment UAT sign-off (`scripts/smoke_check.py`) is preserved in [`UAT_SANITY_SIGN_OFF.md`](UAT_SANITY_SIGN_OFF.md). All v0.3 evaluations bypass the 5-minute investigation cache (`bypass_cache=True`), grade diagnoses with a 3-criterion rubric LLM judge (`GEMINI_JUDGE_MODEL`), verify concrete telemetry anchors (excluding generic stopwords), and persist judge reasoning for error analysis.
 
 ## Quickstart
 
@@ -214,8 +237,14 @@ CREATE EXTENSION IF NOT EXISTS vector;
 Create `backend/.env` with the environment variables expected by the backend configuration. The following names reflect the project's intended settings; keep them aligned with the actual settings module if they differ:
 
 ```dotenv
-GEMINI_API_KEY=replace_with_your_api_key
-GEMINI_MODEL=gemini-3.5-flash
+LLM_PROVIDER=nvidia
+NVIDIA_API_KEY=replace_with_your_nvidia_api_key
+NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
+NVIDIA_MODEL=mistralai/mistral-large-2-instruct
+NVIDIA_JUDGE_MODEL=meta/llama-3.3-70b-instruct
+# Optional Gemini key (used when LLM_PROVIDER=gemini or EMBEDDING_PROVIDER=gemini)
+GEMINI_API_KEY=replace_with_your_gemini_api_key
+EMBEDDING_PROVIDER=gemini
 EMBEDDING_MODEL=gemini-embedding-001
 EMBEDDING_DIMENSIONS=768
 DATABASE_URL=postgresql://USER:PASSWORD@HOST/DBNAME?sslmode=require
@@ -287,8 +316,8 @@ All routes below are under the `/api/v1` prefix. Use `http://127.0.0.1:8000/docs
 | `GET /api/v1/incidents` | List available incidents | Returns incident records available to the application |
 | `POST /api/v1/incidents/ingest` | Ingest an incident or alert payload | Normalizes incoming telemetry into an incident record; provider-specific mappings may be needed |
 | `POST /api/v1/incidents/{id}/investigate` | Investigate a selected incident | **Rate-limited to 5 requests/minute per IP**; repeat investigations may use the five-minute in-memory cache |
-| `GET /api/v1/runbooks/search?query=...` | Search the runbook knowledge base | Uses semantic retrieval over embedded runbook content |
-| `POST /api/v1/evaluations/run` | Execute the evaluation suite | **Rate-limited to 2 requests/minute per IP**; intended for controlled evaluation, not unrestricted public triggering |
+| `GET /api/v1/runbooks/search?query=...&mode=hybrid` | Search the runbook knowledge base | Supports `mode=dense` (pgvector) or `mode=hybrid` (pgvector + Postgres FTS RRF) |
+| `POST /api/v1/evaluations/run?mode=quick` | Execute the evaluation suite | **Rate-limited to 2 requests/minute per IP**; supports `mode=quick` (6 balanced cases across all 4 slices) or `mode=full` (25 cases) and `retrieval_mode=none|dense|hybrid` |
 
 Example health check:
 
@@ -316,7 +345,7 @@ curl "http://127.0.0.1:8000/api/v1/runbooks/search?query=database%20connection%2
 
 - [x] **Stage 1 — Incident model and ingestion:** synthetic incident records, logs, and webhook-based ingestion.
 - [x] **Stage 2 — Knowledge base and retrieval:** runbook seeding, Gemini embeddings, Neon PostgreSQL, and `pgvector` semantic search.
-- [x] **Stage 3 — Structured AI investigation:** Gemini 3.5 Flash reasoning, native JSON-schema output, and Pydantic v2 report validation.
+- [x] **Stage 3 — Structured AI investigation:** Gemini 2.5 Flash reasoning, native JSON-schema output, and Pydantic v2 report validation.
 - [x] **Stage 4 — Investigation workbench:** causal failure cascade, telemetry explorer, remediation playbook, and knowledge-vector view.
 - [x] **Stage 5 — Evaluation and UAT:** ground-truth benchmark suite, evaluation endpoint, and automated sanity probes.
 - [x] **Stage 6 — Backend hardening:** request validation, five-minute investigation cache, IP-based rate limiting, and recorded UAT verification.

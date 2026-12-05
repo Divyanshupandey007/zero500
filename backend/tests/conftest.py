@@ -5,7 +5,11 @@ connection and no real Gemini API call are ever made, so the suite can run
 offline and in CI with zero external network calls.
 """
 
+import os
 from typing import Any
+
+os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost:5432/test")
+os.environ.setdefault("GEMINI_API_KEY", "test-api-key")
 
 import pytest
 from fastapi.testclient import TestClient

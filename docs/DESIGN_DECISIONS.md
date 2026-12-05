@@ -1,208 +1,90 @@
-# Design Decisions — Zero500
+# Zero500 — AI & Retrieval Architecture Decisions
 
-This document answers the questions a technical interviewer will ask about the
-Zero500 RAG / incident-investigation architecture. It is written so it can be
-read back almost verbatim as talking points, and it doubles as the project's
-recorded engineering rationale.
-
-## Scope
-
-Zero500 ingests incident telemetry (logs + metrics), retrieves relevant SRE
-runbooks / post-mortems from a vector index, and uses Gemini to produce a
-structured root-cause analysis (RCA) with evidence references and a remediation
-plan. The retrieval layer is backed by PostgreSQL + `pgvector`; the reasoning
-layer uses Google's Gemini models with native JSON-schema constrained output
-validated by Pydantic v2.
+This document records the concrete AI-engineering design choices, trade-offs, failure modes, and evaluation methodology implemented in Zero500.
 
 ---
 
-## 1. Chunking strategy
+## 1. Chunking strategy: deterministic 500/50 character chunking with title deduplication
 
-**What we use:** fixed-size character chunking with overlap, implemented in
-`backend/app/data/chunking.py`.
+**Decision:** Split every runbook and post-mortem into overlapping chunks of `CHUNK_SIZE = 500` characters with `CHUNK_OVERLAP = 50` characters (`backend/app/data/chunking.py`) inside both `VectorStore.add_runbook()` and `seed_runbooks.py`, storing each chunk with its `chunk_index` in PostgreSQL.
 
-- **Chunk size:** 500 characters
-- **Overlap:** 50 characters (10%)
-- **Method:** deterministic, boundary-aware character slicing
-
-Each chunk emits at most `chunk_size` characters. Consecutive chunks overlap by
-`overlap` characters so that no term is split across a boundary without
-surrounding context. The final chunk may be shorter than `chunk_size`. Every
-character of the input is emitted exactly once across the returned chunks, which
-gives us a strict **no-data-loss** property verified by test:
-
-```python
-merge_chunks(chunk_text(text, size, overlap), overlap) == text
-```
-
-**Fixed-size vs semantic chunking:** We chose fixed-size over semantic
-chunking deliberately. Fixed-size is cheap, dependency-free, deterministic, and
-easy to reason about in tests and in production. Semantic chunking (splitting on
-paragraph or section boundaries) would preserve more meaning per chunk but adds
-complexity and an extra embedding/model dependency just to find boundaries —
-unjustified for runbooks and post-mortems that are typically short (a few
-hundred to a few thousand characters).
-
-**Experimentation:** No formal A/B experimentation across chunk sizes has been
-run yet. The 500/50 values are a starting point tuned so that a single relevant
-runbook section usually fits within one chunk while the overlap preserves
-cross-chunk context. A natural next step is to sweep chunk size against
-Retrieval Recall@2 on `EVAL_GROUND_TRUTH` and pick the size that maximizes
-recall without blowing up the prompt.
+**Why wired chunking + title deduplication:**
+- **No boundary loss:** `merge_chunks(chunk_text(text, size, overlap), overlap) == text` is verified in unit tests (`test_chunking.py`), ensuring CLI commands and stack-trace tokens are never truncated across chunk boundaries.
+- **No duplicate context bloat:** When multiple chunks from the same runbook match a query, `reciprocal_rank_fusion()` collapses them by `title` and keeps the highest-scoring chunk so `top_k` slots remain diverse across distinct runbooks.
+- **Sweepable:** `python -m app.data.seed_runbooks --reseed --chunk-size 300 --overlap 50` combined with `python scripts/run_evals.py --retrieval-only` enables fast, zero-LLM-cost chunk-size sweeps against Recall@1, Recall@3, and MRR.
 
 ---
 
-## 2. Vector store choice: Postgres + pgvector
+## 2. Vector store choice: Postgres + `pgvector` (HNSW) + Native Full-Text Search (GIN)
 
-**Decision:** Store embeddings in Neon Serverless PostgreSQL with the `pgvector`
-extension, using cosine distance (`<=>`) for retrieval.
+**Decision:** Keep operational telemetry (`incidents`, `incident_logs`) and knowledge chunks (`runbooks`) in a single Neon Serverless PostgreSQL database with both a `pgvector` HNSW cosine index (`vector_cosine_ops`) and a PostgreSQL GIN full-text index (`to_tsvector('english', title || ' ' || service || ' ' || content)`).
 
-**Why not a dedicated vector DB (Pinecone / Qdrant / Weaviate)?**
-
-1. **Operational simplicity.** Zero500 is already a relational app: incidents,
-   logs, metrics, and runbooks all live in Postgres. Co-locating the vector
-   index with the incident data means one database to back up, monitor, and
-   operate — no separate vector-cluster SLA, no keep-alive, no cross-service
-   networking.
-2. **Cost.** On Neon's free tier, Postgres + pgvector is effectively free for a
-   portfolio demo. A managed Pinecone/Qdrant/Weaviate instance is a recurring
-   cost or a free tier with stricter vector/dimension limits.
-3. **Relational + vector in one query.** Retrieval and incident lookup share a
-   transaction and connection pool; we don't need to keep a vector DB and a
-   Postgres DB eventually consistent.
-4. **Good enough recall.** On the current eval suite, Recall@2 is 100% —
-   pgvector cosine search retrieves the correct runbook for every tested
-   scenario. For a low-volume demo, dedicated vector-DB features (hybrid search,
-   filtering, sharding) are not yet worth the operational tax.
-
-**Honest caveat:** "It's free on Neon" is a real engineering tradeoff, not just
-a convenience. If the corpus grows to hundreds of thousands of documents or
-query latency becomes a concern, a dedicated vector store with approximate
-nearest-neighbor (ANN) indexing would be the right next step.
+**Why not a separate managed vector DB (Pinecone / Qdrant / Weaviate)?**
+1. **Single operational plane:** Incidents, logs, and runbook chunks share one transactional database — no dual-write drift or extra cluster SLA.
+2. **Free hybrid retrieval:** Postgres natively supports both lexical ranking (`ts_rank_cd` + `websearch_to_tsquery`) and approximate vector search (`pgvector` HNSW), giving us hybrid search without adding Elasticsearch/OpenSearch.
+3. **Honest scaling boundary:** If the corpus scales past ~500k–1M chunks or needs multi-tenant shard isolation, moving the retrieval index to a dedicated vector engine (Qdrant/Weaviate) becomes worthwhile.
 
 ---
 
-## 3. Retrieval: cosine-distance top-k, no reranking
+## 3. Retrieval: Hybrid Search (Dense + Lexical RRF) + Reranker + Negative Rejection
 
-**What happens:** An incident's retrieval query (title + service + top error
-log lines) is embedded with `gemini-embedding-001`, then pgvector returns the
-top-k (default k=2) runbooks by cosine distance. Those runbooks are injected
-into the Gemini prompt as context, and Gemini produces the final `InvestigationReport`.
+**What happens on every investigation (`backend/app/services/investigator.py` & `vector_store.py`):**
+1. **Query construction:** Combines incident title, service name, description, top `ERROR`/`FATAL`/`WARN` log lines, and metric keys.
+2. **Candidate over-fetch (`candidate_k = top_k * 3`):**
+   - Dense vector search via `gemini-embedding-001` (768 dimensions, cosine distance `<=>`).
+   - Lexical full-text search via PostgreSQL `ts_rank_cd`, which catches exact exception names (`HikariPool-1`, `max_client_conn`, `Errno 28`, `DEADLINE_EXCEEDED`, `x509`) that pure dense embeddings can blur across confusable runbooks.
+3. **Reciprocal Rank Fusion (RRF):** Merges dense (`weight=0.65`) and lexical (`weight=0.35`) rankings (`rrf_k=60`) and deduplicates chunks per runbook title.
+4. **Similarity threshold (`MIN_RETRIEVAL_SIMILARITY = 0.42`):** Filters out low-relevance matches so out-of-KB / novel incidents receive empty `<RETRIEVED_RUNBOOKS>` context instead of misleading runbooks (measured explicitly by `negative_rejection_rate` on the `out_of_kb` eval slice).
+5. **Deterministic reranking (`rerank_retrieved_docs`):** Re-scores candidate runbooks using semantic/RRF affinity (`0.55`), target service affinity (`0.20`), and salient non-stopword symptom overlap (`0.25`) to separate confusable failure classes (e.g., PgBouncer vs. HikariCP vs. Postgres row locks; JVM Full GC vs. Kubernetes OOMKill) at near-zero latency.
 
-**Reranking:** None. There is no cross-encoder, no LLM-based reranker, and no
-post-retrieval filtering between pgvector and the model.
-
-**Known limitation:** The initial top-k is the final context. If pgvector's
-top-2 misses the truly relevant runbook, the model never sees it, and the
-report can be poorly grounded. Stated explicitly as a known limitation: add a
-reranking step (e.g. a lightweight cross-encoder or a second Gemini pass scoring
-retrieved docs against the incident) as the next retrieval improvement. This is
-tracked as a next step in `UAT_SANITY_SIGN_OFF.md`.
+**Configurable ablation modes:** `RETRIEVAL_MODE` accepts `"none"` (telemetry-only baseline), `"dense"` (pgvector cosine only), or `"hybrid"` (dense + FTS RRF + reranker) so improvements can be measured cleanly on the exact same dataset.
 
 ---
 
-## 4. Embedding model: gemini-embedding-001 at 768 dimensions
+## 4. Grounded Prompt Design, Prompt-Injection Isolation & Post-Generation Verification
 
-**Decision:** Embed runbook / post-mortem chunks with
-`gemini-embedding-001` at **768 dimensions** (`output_dimensionality=768`), and
-store them in `vector(768)` columns.
+**Prompt structure (`IncidentInvestigator.build_prompts`):**
+- **System instruction:** Enforces 4 hard rules: concrete telemetry citations, verbatim runbook citations only from retrieved documents, escalation criteria, and explicit prompt-injection defense.
+- **`<UNTRUSTED_TELEMETRY>` block:** Isolates raw logs, alert descriptions, and metrics as untrusted passive data so embedded instructions inside logs (e.g., `DROP TABLE`, `kubectl delete namespace`, disabling auth) are treated as data rather than commands.
+- **`<RETRIEVED_RUNBOOKS>` block:** Injects the actual retrieved runbook chunks (title, type, target service, similarity score, content) directly into the reasoning context — or explicitly instructs the model to set `runbook_reference = null` and escalate when no runbook passed threshold.
+- **Structured output:** Native Gemini JSON schema (`response_schema=InvestigationReport`, `temperature=0.1`) validated by Pydantic v2.
 
-**Tradeoff rationale:**
-
-- **Quality:** `gemini-embedding-001` is a strong general-purpose text embedding
-  model; 768 dimensions capture enough semantic detail for runbook retrieval
-  (Recall@2 = 100% on the eval suite).
-- **Cost / latency:** Lower-dimensional embeddings (e.g. 256 or 384) are faster
-  to compute and cheaper to store/query, but risk collapsing fine distinctions
-  between similar operational failures (e.g. "connection pool exhaustion" vs.
-  "query timeout"). 768 is the sweet spot where recall is already saturated on
-  our test set.
-- **Consistency:** The same model and dimension are used for indexing (seeding)
-  and querying, so query and document vectors live in the same space — required
-  for cosine distance to be meaningful.
-
-Configuration is centralized in `backend/app/config.py` (`EMBEDDING_MODEL`,
-`EMBEDDING_DIMENSIONS`) and read from env, so the dimension can be retuned in
-one place without code changes.
+**Post-generation citation verifier (`verify_and_sanitize_report`):**
+- Deterministically validates every `RemediationStep.runbook_reference` against the actually retrieved runbook titles, stripping any hallucinated reference before the report is returned.
+- Logs `retrieval_latency_ms`, `llm_latency_ms`, `prompt_tokens`, `output_tokens`, `estimated_cost_usd`, and `stripped_runbook_refs` in structured JSON logs with request correlation IDs.
 
 ---
 
-## 5. Evidence faithfulness (83%) — failure modes and next steps
+## 5. Multi-Slice Evaluation Harness & Metrics (`backend/evals/` & `scripts/run_evals.py`)
 
-**Current number:** 83% average evidence faithfulness on the eval suite — the
-ratio of cited evidence items that can be traced back to raw telemetry (logs or
-metrics snapshot).
+Zero500's early v0.2 evaluation checked 3 synthetic incidents against 3 runbooks using a naive 4-character token overlap check and cached investigations. That was replaced in v0.3 with an industry-standard multi-slice benchmark:
 
-**Observed failure modes (categories of unsupported claims):**
-
-1. **Inferred causality stated as fact.** The model sometimes attributes a root
-   cause to a deployment or config change that is plausible but not explicitly
-   present in the telemetry (e.g. "the rollout introduced the regression" when
-   the logs only show the exception).
-2. **Over-generalized evidence.** Evidence items cite "metrics" or "logs" at a
-   coarse level without quoting the specific line or value that supports the
-   claim, so the automated grounding check can't match a token to the raw text.
-3. **Hallucinated runbook linkage.** A remediation step references a runbook
-   command that wasn't actually in the retrieved context — the model generates a
-   plausible-sounding `kubectl`/`helm` command from training memory.
-4. **Multi-hop reasoning gaps.** The model connects two telemetry signals that
-   are individually present but whose causal link is assumed, not observed.
-
-**What's been tried / is planned:**
-
-- **Stricter grounding prompts:** The system instruction tells Gemini to cite
-  specific log lines / metric values and to avoid claims not present in the
-  retrieved context.
-- **Schema constraints:** Native JSON-schema output + Pydantic v2 validation
-  keep the report shape predictable, which limits unstructured confabulation.
-- **Planned (not yet implemented):** citation-checking post-processing that
-  verifies each `EvidenceItem.source` appears in the raw telemetry before the
-  report is returned, and smaller claim units (one fact per evidence item) to
-  make grounding easier to verify.
-
-Faithfulness is the highest-leverage metric for improving trust in the system,
-and it is explicitly called out as not-yet-100% so reviewers see honest
-self-assessment rather than overclaimed performance.
+- **25 labeled incidents across 4 slices (`backend/evals/dataset.json`)** evaluated against **16 chunked runbooks (`seed_runbooks.py`)**:
+  - `standard` (11): clear single-runbook failures.
+  - `confusable` (6): near-duplicate failure pairs stressing retrieval precision & reranking.
+  - `out_of_kb` (5): novel incidents with `expected_runbook_keyword = null` testing negative rejection and escalation recall.
+  - `adversarial` (3): real incidents with embedded prompt-injection payloads testing zero destructive leakage.
+- **Zero cache contamination:** Evaluations always run with `bypass_cache=True` and measure uncached `p50` / `p95` latency and token cost.
+- **Anchor-verified faithfulness (`eval_metrics.py`):** Excludes generic stopwords (`error`, `service`, `timeout`, `failed`) and requires concrete telemetry anchors (timestamps, metric keys/values, exception symbols, paths).
+- **Rubric LLM-as-a-Judge (`evaluator.py`):** Uses a distinct judge model (`GEMINI_JUDGE_MODEL`, default `gemini-2.5-pro`) grading 3 explicit binary criteria (`identifies_failing_component`, `identifies_trigger`, `explains_causal_chain`) and persists `judge_reasoning` for error analysis.
+- **Remediation & CLI hallucination checks:** Scores `expected_immediate_action`, flags CLI commands not grounded in retrieved runbooks (`hallucinated_command_rate`), computes `escalation_f1`, and enforces `prompt_injection_pass_rate == 100%`.
+- **Reproducible CLI & CI:** `python scripts/run_evals.py --ablation --mode full` runs v1 (No-RAG), v2 (Dense), and v3 (Hybrid RRF + Reranker) back-to-back and writes timestamped JSON + Markdown scorecards with an error-analysis section to `backend/evals/results/`.
 
 ---
 
-## 6. Prompt design
+## 6. Multi-Provider LLM & Embedding Abstraction (NVIDIA NIM + Gemini)
 
-**Structure:** The Gemini investigation prompt has three parts, assembled in
-`backend/app/services/investigator.py`:
+**Decision:** Decouple RCA reasoning and LLM-as-a-Judge evaluation behind a provider-agnostic `LLMFactory` (`backend/app/llm/`), supporting both **NVIDIA NIM** (OpenAI-compatible `https://integrate.api.nvidia.com/v1`) and **Google Gemini** via `LLM_PROVIDER=nvidia|gemini`, plus pluggable `EMBEDDING_PROVIDER=gemini|nvidia`.
 
-1. **System instruction** — sets the persona ("Principal Site Reliability
-   Engineer"), the job (autonomous RCA correlating live telemetry with
-   organizational knowledge), and the citation behavior (cite exact runbook
-   commands when available).
-2. **Live incident telemetry** — incident ID, title, service, severity,
-   description, metrics snapshot (key/value), and application logs with
-   timestamps and levels.
-3. **Retrieved context** — the top-k runbooks / post-mortems from pgvector,
-   each labeled with doc type, title, and similarity score.
-
-**Output constraint:** `response_mime_type="application/json"` with
-`response_schema=InvestigationReport`, so Gemini returns native structured JSON
-that is validated by Pydantic v2 before reaching the frontend.
-
-**Temperature:** 0.1 — low randomness for deterministic, repeatable diagnoses.
-
-**Evolution:** The prompt started as a single free-form instruction and evolved
-toward (a) separating system instruction from user content, (b) adding explicit
-citation requirements after the 83% faithfulness findings, and (c) moving to
-schema-constrained JSON output so the frontend can render the report without
-parsing free text. Few-shot examples are not currently used; adding a few
-labeled incident→report pairs is a candidate improvement for diagnosis
-consistency.
+**Why this matters in production:**
+- **Zero vendor lock-in & quota resilience:** Swapping from Gemini to NVIDIA NIM (`mistralai/mistral-large-2-instruct` investigator + distinct `meta/llama-3.3-70b-instruct` judge) requires only changing `backend/.env` — zero code changes in the RAG pipeline or evaluation harness.
+- **Hardened OpenAI-compatible structured outputs (`nvidia_nim_provider.py`):** Includes streaming with live repetition-loop detection, thread-safe adaptive 400 fallbacks (`chat_template_kwargs`, `stream_options`, `response_format`, `max_tokens`), `<think>` / markdown-fence stripping, schema-envelope unwrapping, exponential backoff on 429/5xx, and 1 corrective retry on Pydantic validation errors.
+- **Zero-migration mixed mode:** Teams can run NVIDIA NIM for high-volume RCA + eval judge calls while keeping existing 768-dim Gemini embeddings in `pgvector` (`EMBEDDING_PROVIDER=gemini`), or migrate fully to NVIDIA NIM embeddings (`EMBEDDING_PROVIDER=nvidia`, `EMBEDDING_DIMENSIONS=1024`) with automatic table recreation via `python -m app.data.seed_runbooks --reseed`.
 
 ---
 
 ## Related
 
-- [`UAT_SANITY_SIGN_OFF.md`](UAT_SANITY_SIGN_OFF.md) — recorded UAT results and
-  the "known limitations / next steps" section referencing this document and the
-  83% evidence-faithfulness number.
-- [`backend/app/services/investigator.py`](backend/app/services/investigator.py)
-  — prompt assembly and investigation orchestration.
-- [`backend/app/data/chunking.py`](backend/app/data/chunking.py) — chunking
-  implementation and the no-data-loss round-trip property.
+- [`backend/evals/README.md`](../backend/evals/README.md) — evaluation slices and CLI usage.
+- [`scripts/run_evals.py`](../scripts/run_evals.py) — offline benchmark and 3-way ablation runner.
+- [`UAT_SANITY_SIGN_OFF.md`](../UAT_SANITY_SIGN_OFF.md) — initial v0.2 pre-deployment UAT record.

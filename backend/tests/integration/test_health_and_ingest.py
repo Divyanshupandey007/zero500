@@ -152,3 +152,49 @@ def test_create_runbook_indexes_document(client, mocker):
     data = response.json()
     assert data["id"] == 42
     assert data["status"] == "indexed"
+
+
+def test_search_runbooks_hybrid_mode(client, mocker):
+    mocker.patch.object(
+        vector_store,
+        "search_hybrid_docs",
+        return_value=[
+            {
+                "id": 4,
+                "title": "Runbook: PgBouncer Max Client Connections Saturation",
+                "doc_type": "RUNBOOK",
+                "content": "Check SHOW POOLS.",
+                "similarity_score": 0.84,
+                "rrf_score": 0.016,
+            }
+        ],
+    )
+    response = client.get("/api/v1/runbooks/search?query=pgbouncer&limit=2&mode=hybrid")
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data["matches"]) == 1
+    assert "PgBouncer" in data["matches"][0]["title"]
+
+
+def test_run_evaluation_endpoint_accepts_mode_and_retrieval_mode(client, mocker):
+    from app.models.evaluation import EvaluationSuiteReport
+    from app.services.evaluator import evaluation_engine
+
+    fake_eval = EvaluationSuiteReport(
+        mode="quick",
+        retrieval_mode="hybrid",
+        total_test_case=6,
+        retrieval_recall=1.0,
+        mrr=0.95,
+        average_faithfulness=0.92,
+        average_diagnosis_accuracy=0.94,
+        average_latency_seconds=1.8,
+        test_cases=[],
+    )
+    spy = mocker.patch.object(evaluation_engine, "run_suite", return_value=fake_eval)
+    response = client.post("/api/v1/evaluations/run?mode=quick&retrieval_mode=hybrid")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total_test_case"] == 6
+    assert body["mrr"] == 0.95
+    spy.assert_called_once_with(mode="quick", retrieval_mode="hybrid")

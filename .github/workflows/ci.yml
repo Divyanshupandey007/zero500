@@ -39,6 +39,8 @@ jobs:
       - name: Run pytest with coverage (no external calls)
         run: |
           pytest tests --cov=app --cov-report=term --cov-fail-under=70
+      - name: Validate golden eval dataset & runbook catalog (offline)
+        run: python ../scripts/run_evals.py --offline-smoke
 
   frontend:
     name: Frontend (Node + Angular)
